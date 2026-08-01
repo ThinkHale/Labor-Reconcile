@@ -73,6 +73,7 @@ const PLXCrescentCompare = () => {
   const [plxCollapsed, setPlxCollapsed] = useState(true);
   const [crescentSort, setCrescentSort] = useState({ column: 'EID', direction: 'asc' });
   const [plxSort, setPlxSort] = useState({ column: 'EID', direction: 'asc' });
+  const [expandedCrescentRows, setExpandedCrescentRows] = useState(new Set());
   const [crescentSearch, setCrescentSearch] = useState('');
   const [plxSearch, setPlxSearch] = useState('');
   const [comparisonSearch, setComparisonSearch] = useState('');
@@ -250,6 +251,7 @@ const PLXCrescentCompare = () => {
               EID: eid,
               Badges: new Set(),
               Lines: new Set(),
+              LineDetails: [],
               Total_Hours: 0,
               Direct_Hours: 0,
               Indirect_Hours: 0,
@@ -273,11 +275,23 @@ const PLXCrescentCompare = () => {
             aggregated[eid].Direct_Hours += hours;
           }
 
-          if (clockInKey && row[clockInKey]) {
-            aggregated[eid].ClockIn = row[clockInKey];
+          const clockIn = clockInKey && row[clockInKey] ? row[clockInKey].toString().trim() : '';
+          const clockOut = clockOutKey && row[clockOutKey] ? row[clockOutKey].toString().trim() : '';
+
+          // Keep every source line so the user can see when they clocked in/out per line
+          aggregated[eid].LineDetails.push({
+            Line: line,
+            ClockIn: clockIn,
+            ClockOut: clockOut,
+            Hours: Math.round(hours * 100) / 100,
+            Type: isIndirect ? 'indirect' : 'direct'
+          });
+
+          if (clockIn) {
+            aggregated[eid].ClockIn = clockIn;
           }
-          if (clockOutKey && row[clockOutKey]) {
-            aggregated[eid].ClockOut = row[clockOutKey];
+          if (clockOut) {
+            aggregated[eid].ClockOut = clockOut;
           }
         });
 
@@ -286,6 +300,7 @@ const PLXCrescentCompare = () => {
           Badge_Last3: Array.from(record.Badges).map(b => b.slice(-3)).join(', '),
           FullBadges: Array.from(record.Badges).join(', '),
           Lines: Array.from(record.Lines).filter(l => l).join(', '),
+          LineDetails: record.LineDetails,
           Total_Hours: Math.round(record.Total_Hours * 100) / 100,
           Direct_Hours: Math.round(record.Direct_Hours * 100) / 100,
           Indirect_Hours: Math.round(record.Indirect_Hours * 100) / 100,
@@ -414,11 +429,14 @@ const PLXCrescentCompare = () => {
       const hasIndirect = row.Indirect_Hours > 0;
       const hasDirect = row.Direct_Hours > 0;
 
+      const allDetails = row.LineDetails || [];
+
       if (hasIndirect && hasDirect) {
         // Split into two rows
         separated.push({
           ...row,
           Lines: 'Indirect',
+          LineDetails: allDetails.filter(d => d.Type === 'indirect'),
           Total_Hours: row.Indirect_Hours,
           Direct_Hours: 0,
           Indirect_Hours: row.Indirect_Hours,
@@ -428,6 +446,7 @@ const PLXCrescentCompare = () => {
         });
         separated.push({
           ...row,
+          LineDetails: allDetails.filter(d => d.Type === 'direct'),
           Total_Hours: row.Direct_Hours,
           Direct_Hours: row.Direct_Hours,
           Indirect_Hours: 0,
@@ -439,6 +458,7 @@ const PLXCrescentCompare = () => {
         // Keep as single row
         separated.push({
           ...row,
+          LineDetails: allDetails,
           _originalIdx: originalIdx,
           _type: hasIndirect ? 'indirect' : 'direct',
           _isSplit: false
@@ -758,7 +778,7 @@ const PLXCrescentCompare = () => {
       return rounded % 1 === 0 ? rounded.toFixed(0) : rounded.toString();
     };
 
-    return checkedErrors.map((row, index) => {
+    const errorLines = checkedErrors.map((row, index) => {
       const badge = row.FullBadges ? row.FullBadges.split(', ')[0] : '';
       const formattedName = formatName(row.Name);
       const formattedLines = formatLines(row.Lines);
@@ -770,7 +790,18 @@ const PLXCrescentCompare = () => {
 
       return `${index + 1}. ${formattedName} – worked on ${formattedLines} for ${plxHours} hours, not ${crescentHours} hours${badgeLine}`;
     }).join('\n\n');
-  }, [mismatches, crescentErrors]);
+
+    // Summary of the PLX totals the corrected Crescent report should land on
+    const summary = [
+      `With the above changes, both reports match at ${formatHours(totalPLX)}.`,
+      '',
+      `Direct - ${formatHours(totalPLXDirect)}`,
+      `Indirect - ${formatHours(totalPLXIndirect)}`,
+      `Total - ${formatHours(totalPLX)}`
+    ].join('\n');
+
+    return `${errorLines}\n\n${summary}`;
+  }, [mismatches, crescentErrors, totalPLX, totalPLXDirect, totalPLXIndirect]);
 
   const handleFixRecommendation = (rec) => {
     // Update Crescent EID to match PLX EID
@@ -1106,7 +1137,7 @@ const PLXCrescentCompare = () => {
             <p className="text-gray-600">Compare ProLogistix and Crescent reports to identify discrepancies</p>
           </div>
           <div className="text-right">
-            <span className="text-sm text-gray-500 font-mono">v1.4.2</span>
+            <span className="text-sm text-gray-500 font-mono">v1.5.0</span>
           </div>
         </div>
       </div>
@@ -1330,6 +1361,7 @@ const PLXCrescentCompare = () => {
                     <table className="w-full text-sm">
                       <thead className="bg-indigo-50 sticky top-0">
                         <tr>
+                          <th className="p-3 w-8"></th>
                           <th className="p-3 text-left">
                             <button onClick={() => sortCrescentData('EID')} className="flex items-center gap-1 font-semibold hover:text-indigo-600">
                               EID <ArrowUpDown size={14} />
@@ -1356,8 +1388,31 @@ const PLXCrescentCompare = () => {
                           const originalIdx = row._originalIdx;
                           const isSplit = row._isSplit;
                           const isIndirect = row._type === 'indirect';
+                          const rowKey = `${originalIdx}-${row._type}`;
+                          const lineDetails = row.LineDetails || [];
+                          const isExpanded = expandedCrescentRows.has(rowKey);
                           return (
-                          <tr key={`${originalIdx}-${row._type}`} className={`border-t border-gray-200 hover:bg-indigo-50/50 transition-colors ${isSplit ? 'bg-gray-50' : ''}`}>
+                          <React.Fragment key={rowKey}>
+                          <tr className={`border-t border-gray-200 hover:bg-indigo-50/50 transition-colors ${isSplit ? 'bg-gray-50' : ''}`}>
+                            <td className="p-2 text-center">
+                              {lineDetails.length > 0 && (
+                                <button
+                                  onClick={() => {
+                                    const newExpanded = new Set(expandedCrescentRows);
+                                    if (newExpanded.has(rowKey)) {
+                                      newExpanded.delete(rowKey);
+                                    } else {
+                                      newExpanded.add(rowKey);
+                                    }
+                                    setExpandedCrescentRows(newExpanded);
+                                  }}
+                                  className="text-gray-500 hover:text-indigo-600 transition-colors"
+                                  title={isExpanded ? 'Hide clock in/out times' : 'Show clock in/out times'}
+                                >
+                                  {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                                </button>
+                              )}
+                            </td>
                             <td className="p-2">
                               <input
                                 type="text"
@@ -1481,6 +1536,8 @@ const PLXCrescentCompare = () => {
                                 onClick={() => {
                                   const newRows = editedCrescentRows.filter((_, i) => i !== originalIdx);
                                   setEditedCrescentRows(newRows);
+                                  // Row indexes shift on delete, so drop stale expansion state
+                                  setExpandedCrescentRows(new Set());
                                 }}
                                 className="text-red-500 hover:text-red-700 text-xs font-medium"
                               >
@@ -1488,6 +1545,37 @@ const PLXCrescentCompare = () => {
                               </button>
                             </td>
                           </tr>
+                          {isExpanded && lineDetails.length > 0 && (
+                            <tr className="border-t border-gray-200 bg-indigo-50/40">
+                              <td></td>
+                              <td colSpan="7" className="p-3">
+                                <div className="text-xs font-semibold text-indigo-700 mb-2">
+                                  Crescent Clock In / Clock Out by Line
+                                </div>
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr className="text-gray-600">
+                                      <th className="py-1 px-2 text-left font-semibold">Line</th>
+                                      <th className="py-1 px-2 text-left font-semibold">Clock In</th>
+                                      <th className="py-1 px-2 text-left font-semibold">Clock Out</th>
+                                      <th className="py-1 px-2 text-right font-semibold">Hours</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {lineDetails.map((detail, dIdx) => (
+                                      <tr key={dIdx} className="border-t border-indigo-100">
+                                        <td className="py-1 px-2">{detail.Line || <span className="text-gray-400 italic">No line</span>}</td>
+                                        <td className="py-1 px-2 font-mono">{detail.ClockIn || <span className="text-gray-400 italic">—</span>}</td>
+                                        <td className="py-1 px-2 font-mono">{detail.ClockOut || <span className="text-gray-400 italic">—</span>}</td>
+                                        <td className="py-1 px-2 text-right font-medium">{(detail.Hours || 0).toFixed(2)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </td>
+                            </tr>
+                          )}
+                          </React.Fragment>
                         );
                         })}
                       </tbody>
