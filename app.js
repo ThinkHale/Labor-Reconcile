@@ -99,18 +99,57 @@ const PLXCrescentCompare = () => {
 
         const columnMapping = {};
         let currentDay = '';
-        
-        dayRow.forEach((cell, idx) => {
-          if (cell && typeof cell === 'string' && cell.trim()) {
-            currentDay = cell.trim();
+
+        const DAY_LABELS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+        // Resolve a day-header cell to a canonical weekday label, or null if the
+        // cell holds something else (a "Total" label, a stray note, etc.).
+        const canonicalDay = (cell) => {
+          if (cell === undefined || cell === null) return null;
+          const text = cell.toString().trim().toLowerCase();
+          if (!text) return null;
+          return DAY_LABELS.find(label => text.includes(label.toLowerCase())) || null;
+        };
+
+        // sheet_to_json trims every row at its last populated cell. The day-name
+        // row usually carries each day only in that day's first column, so it
+        // ends on the final day's name while that day's remaining columns live
+        // PAST its end. Iterating dayRow therefore dropped the last day's OT and
+        // DT entirely (Friday on a Mon-Fri report). Walk the full header width
+        // across both header rows instead.
+        const headerWidth = Math.max(dayRow.length, hourTypeRow.length);
+
+        for (let idx = 0; idx < headerWidth; idx++) {
+          const dayCell = dayRow[idx];
+          const hasDayText = dayCell !== undefined && dayCell !== null && dayCell.toString().trim();
+
+          if (hasDayText) {
+            // A weekday opens a new day group; any other label closes the
+            // current one so trailing summary columns aren't credited to it.
+            currentDay = canonicalDay(dayCell) || '';
           }
-          if (currentDay && hourTypeRow[idx]) {
-            const hourType = hourTypeRow[idx].toString().trim();
-            if (hourType.includes('Reg') || hourType.includes('OT') || hourType.includes('DT')) {
-              columnMapping[idx] = { day: currentDay, hourType };
-            }
+          // A blank/absent cell means "same day as the column before".
+
+          if (!currentDay) continue;
+
+          const hourTypeCell = hourTypeRow[idx];
+          if (hourTypeCell === undefined || hourTypeCell === null) continue;
+
+          const hourType = hourTypeCell.toString().trim();
+          if (!hourType) continue;
+
+          // "TOTAL" contains the substring "OT", so totals must be rejected
+          // before the hour-type test or a total column counts as overtime.
+          if (/total/i.test(hourType)) continue;
+
+          const isReg = /reg/i.test(hourType);
+          const isOT = /\bo\.?t\b/i.test(hourType) || /^ot$/i.test(hourType) || /overtime/i.test(hourType);
+          const isDT = /\bd\.?t\b/i.test(hourType) || /^dt$/i.test(hourType) || /double/i.test(hourType);
+
+          if (isReg || isOT || isDT) {
+            columnMapping[idx] = { day: currentDay, hourType };
           }
-        });
+        }
 
         const headerRow = jsonData[4];
         const fileColIdx = headerRow.findIndex(h => h && h.toString().toLowerCase().includes('file'));
@@ -1137,7 +1176,7 @@ const PLXCrescentCompare = () => {
             <p className="text-gray-600">Compare ProLogistix and Crescent reports to identify discrepancies</p>
           </div>
           <div className="text-right">
-            <span className="text-sm text-gray-500 font-mono">v1.5.0</span>
+            <span className="text-sm text-gray-500 font-mono">v1.5.1</span>
           </div>
         </div>
       </div>
