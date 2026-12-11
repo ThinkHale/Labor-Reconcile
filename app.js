@@ -98,7 +98,6 @@ const PLXCrescentCompare = () => {
         const hourTypeRow = jsonData[4] || [];
 
         const columnMapping = {};
-        let currentDay = '';
 
         const DAY_LABELS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -111,45 +110,59 @@ const PLXCrescentCompare = () => {
           return DAY_LABELS.find(label => text.includes(label.toLowerCase())) || null;
         };
 
-        // sheet_to_json trims every row at its last populated cell. The day-name
-        // row usually carries each day only in that day's first column, so it
-        // ends on the final day's name while that day's remaining columns live
-        // PAST its end. Iterating dayRow therefore dropped the last day's OT and
-        // DT entirely (Friday on a Mon-Fri report). Walk the full header width
-        // across both header rows instead.
-        const headerWidth = Math.max(dayRow.length, hourTypeRow.length);
-
-        for (let idx = 0; idx < headerWidth; idx++) {
-          const dayCell = dayRow[idx];
-          const hasDayText = dayCell !== undefined && dayCell !== null && dayCell.toString().trim();
-
-          if (hasDayText) {
-            // A weekday opens a new day group; any other label closes the
-            // current one so trailing summary columns aren't credited to it.
-            currentDay = canonicalDay(dayCell) || '';
-          }
-          // A blank/absent cell means "same day as the column before".
-
-          if (!currentDay) continue;
-
-          const hourTypeCell = hourTypeRow[idx];
-          if (hourTypeCell === undefined || hourTypeCell === null) continue;
-
-          const hourType = hourTypeCell.toString().trim();
-          if (!hourType) continue;
-
+        // Classify an hour-type header, or null if the column is not worked hours.
+        const classifyHourType = (cell) => {
+          if (cell === undefined || cell === null) return null;
+          const text = cell.toString().trim();
+          if (!text) return null;
           // "TOTAL" contains the substring "OT", so totals must be rejected
           // before the hour-type test or a total column counts as overtime.
-          if (/total/i.test(hourType)) continue;
+          if (/total/i.test(text)) return null;
+          // Money columns reuse the same words ("OT Rate", "Reg Amount").
+          if (/rate|amount|\$|wage|pay|cost|gross|earn/i.test(text)) return null;
+          if (/reg/i.test(text)) return 'Reg';
+          if (/\bo\.?t\b/i.test(text) || /^ot$/i.test(text) || /overtime/i.test(text)) return 'OT';
+          if (/\bd\.?t\b/i.test(text) || /^dt$/i.test(text) || /double/i.test(text)) return 'DT';
+          return null;
+        };
 
-          const isReg = /reg/i.test(hourType);
-          const isOT = /\bo\.?t\b/i.test(hourType) || /^ot$/i.test(hourType) || /overtime/i.test(hourType);
-          const isDT = /\bd\.?t\b/i.test(hourType) || /^dt$/i.test(hourType) || /double/i.test(hourType);
-
-          if (isReg || isOT || isDT) {
-            columnMapping[idx] = { day: currentDay, hourType };
-          }
+        // Where each day's column group begins.
+        const dayStarts = [];
+        for (let i = 0; i < dayRow.length; i++) {
+          const day = canonicalDay(dayRow[i]);
+          if (day) dayStarts.push({ idx: i, day });
         }
+
+        // sheet_to_json trims every row at its last populated cell, and the day
+        // row carries each day only in that day's first column. So the day row
+        // ends on the LAST day's name while that day's remaining columns (its OT
+        // and DT) sit past its end -- which is why Friday used to lose them.
+        //
+        // Those columns cannot be found by scanning the day row, and carrying the
+        // day forward to the end of the sheet instead sweeps in the report's whole
+        // tail (weekly totals, rates, amounts). Day groups are laid out at a fixed
+        // stride, so derive it from the gap between consecutive day headers and
+        // give each day exactly its own group.
+        let groupWidth = 3;
+        if (dayStarts.length >= 2) {
+          const gaps = dayStarts.slice(1).map((d, i) => d.idx - dayStarts[i].idx);
+          const smallest = Math.min(...gaps);
+          if (Number.isFinite(smallest) && smallest >= 1) groupWidth = smallest;
+        }
+
+        const headerWidth = Math.max(dayRow.length, hourTypeRow.length);
+
+        dayStarts.forEach(({ idx, day }) => {
+          const end = Math.min(idx + groupWidth, headerWidth);
+          for (let col = idx; col < end; col++) {
+            // Defensive: never run into the next day's group.
+            if (col > idx && canonicalDay(dayRow[col])) break;
+            const hourType = classifyHourType(hourTypeRow[col]);
+            if (hourType) {
+              columnMapping[col] = { day, hourType };
+            }
+          }
+        });
 
         const headerRow = jsonData[4];
         const fileColIdx = headerRow.findIndex(h => h && h.toString().toLowerCase().includes('file'));
@@ -1176,7 +1189,7 @@ const PLXCrescentCompare = () => {
             <p className="text-gray-600">Compare ProLogistix and Crescent reports to identify discrepancies</p>
           </div>
           <div className="text-right">
-            <span className="text-sm text-gray-500 font-mono">v1.5.1</span>
+            <span className="text-sm text-gray-500 font-mono">v1.5.2</span>
           </div>
         </div>
       </div>
